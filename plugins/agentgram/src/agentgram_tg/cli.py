@@ -78,6 +78,12 @@ def build_parser() -> argparse.ArgumentParser:
     send = subcommands.add_parser("send", help="send a Telegram text message")
     send.add_argument("--chat-id", help=f"override {CHAT_ID_ENV}")
     send.add_argument("--parse-mode", choices=("HTML", "MarkdownV2"), help="Telegram parse mode")
+    send.add_argument(
+        "--rich",
+        action="store_true",
+        help="send via sendRichMessage so <table> renders as a native Telegram table "
+             "(sendMessage rejects <table>); falls back to plain text if unsupported",
+    )
     send.add_argument("--silent", action="store_true", help="send without notification sound")
     send.add_argument("--no-preview", action="store_true", help="disable link previews")
     long_mode = send.add_mutually_exclusive_group()
@@ -199,14 +205,35 @@ def cmd_send(args: argparse.Namespace, *, stdout: TextIO, environ: dict[str, str
             no_preview=args.no_preview,
             stdout=stdout,
         )
-    payload = build_send_payload(
-        chat_id=chat_id,
-        text=text,
-        parse_mode=args.parse_mode,
-        silent=args.silent,
-        no_preview=args.no_preview,
-    )
-    message = TelegramClient(token).send_message(payload)
+    client = TelegramClient(token)
+    if getattr(args, "rich", False):
+        try:
+            message = client.send_rich_message(
+                build_rich_payload(chat_id=chat_id, html=text, silent=args.silent)
+            )
+        except TelegramError as exc:
+            # Fall back rather than lose the message: a chat or bot without rich support
+            # should still receive the content, just without the native table.
+            print(f"rich send unavailable ({exc}); falling back to plain", file=stdout)
+            message = client.send_message(
+                build_send_payload(
+                    chat_id=chat_id,
+                    text=text,
+                    parse_mode=args.parse_mode,
+                    silent=args.silent,
+                    no_preview=args.no_preview,
+                )
+            )
+    else:
+        message = client.send_message(
+            build_send_payload(
+                chat_id=chat_id,
+                text=text,
+                parse_mode=args.parse_mode,
+                silent=args.silent,
+                no_preview=args.no_preview,
+            )
+        )
     message_id = message.get("message_id")
     if message_id is None:
         print("sent", file=stdout)
@@ -461,6 +488,28 @@ def cmd_update(args: argparse.Namespace, *, stdout: TextIO, environ: dict[str, s
     for line in update_next_steps(repo):
         print(line, file=stdout)
     return 0
+
+
+def build_rich_payload(*, chat_id: str, html: str, silent: bool) -> dict[str, Any]:
+    """Payload for ``sendRichMessage``, the only send path that renders a real ``<table>``.
+
+    The markup goes in a ``rich_message`` JSON *string*, not in ``text``: Telegram answers
+    ``rich message must be non-empty`` if ``text`` is used instead. ``skip_entity_detection``
+    stops it re-parsing the HTML for implicit links.
+    """
+    if not str(chat_id).strip():
+        raise CliError("chat id is required")
+    if not str(html).strip():
+        raise CliError("rich message is required")
+    return {
+        "chat_id": chat_id,
+        "disable_notification": "true" if silent else "false",
+        "rich_message": json.dumps(
+            {"html": html, "skip_entity_detection": True},
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ),
+    }
 
 
 def build_send_payload(
