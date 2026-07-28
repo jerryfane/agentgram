@@ -131,6 +131,21 @@ class TelegramClient:
             raise TelegramError("Telegram sendMessage returned an unexpected result")
         return result
 
+    def send_rich_message(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Send via ``sendRichMessage``, which renders real ``<table>`` markup as a native
+        Telegram table. ``sendMessage`` cannot: its HTML parse mode allows only
+        b/i/u/s/code/pre/blockquote/a/span and rejects ``<table>`` outright with
+        ``Unsupported start tag "table"``.
+
+        The payload carries the markup in a ``rich_message`` JSON *string* (keys ``html`` and
+        ``skip_entity_detection``), not in ``text`` — passing ``text`` fails with
+        ``rich message must be non-empty``.
+        """
+        result = self.request("sendRichMessage", payload)
+        if not isinstance(result, dict):
+            raise TelegramError("Telegram sendRichMessage returned an unexpected result")
+        return result
+
     def send_document(self, payload: dict[str, Any], document_path: Path) -> dict[str, Any]:
         document_path = validate_document_path(document_path)
         result = self.request_multipart("sendDocument", payload, "document", document_path)
